@@ -1,6 +1,9 @@
 import numpy as np
 import copy
-from scipy.stats import norm
+import pickle
+from scipy.stats import multivariate_normal
+from scipy.special import logsumexp, ndtr, ndtri
+from scipy.optimize import brentq
 
 from ..lib.split_channels import get_trim
 
@@ -86,7 +89,8 @@ def ln_like(theta, lc, model, freenames):
     return ln_like_val
 
 
-def lnprior(theta, prior1, prior2, priortype, freenames):
+def lnprior(theta, prior1, prior2, priortype, freenames,
+            joint_priors=None):
     """Compute the log-prior.
 
     Parameters
@@ -103,6 +107,9 @@ def lnprior(theta, prior1, prior2, priortype, freenames):
         Keywords indicating the type of prior for each free parameter.
     freenames : iterable
         The names of the fitted parameters.
+    joint_priors : dict; optional
+        The joint priors from load_joint_priors, keyed by priortype ('KDE'
+        and/or 'MN'). Defaults to None.
 
     Returns
     -------
@@ -121,8 +128,9 @@ def lnprior(theta, prior1, prior2, priortype, freenames):
         elif priortype[i] == 'N':
             lnprior_prob -= (0.5*(np.sum(((theta[i]-prior1[i])/prior2[i])**2
                              + np.log(2.0*np.pi*(prior2[i])**2))))
-        elif priortype[i] not in ['U', 'LU', 'N']:
-            raise ValueError("PriorType must be 'U', 'LU', or 'N'")
+        elif priortype[i] not in ['U', 'LU', 'N', 'KDE', 'MN']:
+            raise ValueError("PriorType must be 'U', 'LU', 'N', 'KDE', or "
+                             "'MN'")
 
         # Force scatter_ppm and scatter_mult to be positive
         if "scatter_ppm" in freenames:
@@ -140,10 +148,18 @@ def lnprior(theta, prior1, prior2, priortype, freenames):
                     # Force scatter_ppm to be > 0
                     return -np.inf
 
+    kde_idx = priortype == 'KDE'
+    if np.any(kde_idx):
+        lnprior_prob += joint_priors['KDE'].logpdf(theta[kde_idx])[0]
+    mn_idx = priortype == 'MN'
+    if np.any(mn_idx):
+        lnprior_prob += joint_priors['MN'].logpdf(theta[mn_idx])
+
     return lnprior_prob
 
 
-def lnprob(theta, lc, model, prior1, prior2, priortype, freenames):
+def lnprob(theta, lc, model, prior1, prior2, priortype, freenames,
+           joint_priors=None):
     """Compute the log-probability.
 
     Parameters
@@ -164,13 +180,16 @@ def lnprob(theta, lc, model, prior1, prior2, priortype, freenames):
         Keywords indicating the type of prior for each free parameter.
     freenames : iterable
         The names of the fitted parameters.
+    joint_priors : dict; optional
+        The joint priors from load_joint_priors, keyed by priortype ('KDE'
+        and/or 'MN'). Defaults to None.
 
     Returns
     -------
     ln_prob_val : ndarray
         The log-probability value at the position theta.
     """
-    lp = lnprior(theta, prior1, prior2, priortype, freenames)
+    lp = lnprior(theta, prior1, prior2, priortype, freenames, joint_priors)
     if not np.isfinite(lp):
         return -np.inf
     ln_like_val = ln_like(theta, lc, model, freenames)
@@ -186,16 +205,16 @@ def transform_uniform(x, a, b):
 
     Parameters
     ----------
-    x : float
+    x : float or ndarray
         The position at which to calculate the prior.
-    a : float
+    a : float or ndarray
         The lower limit.
-    b : float
+    b : float or ndarray
         The upper limit.
 
     Returns
     -------
-    float
+    float or ndarray
         The uniform prior transform.
     """
     return a + (b - a) * x
@@ -206,16 +225,16 @@ def transform_log_uniform(x, a, b):
 
     Parameters
     ----------
-    x : float
+    x : float or ndarray
         The position at which to calculate the prior.
-    a : float
+    a : float or ndarray
         The log lower limit.
-    b : float
+    b : float or ndarray
         The log upper limit.
 
     Returns
     -------
-    float
+    float or ndarray
         The log-uniform prior transform.
     """
     return a*(b/a)**x
@@ -224,24 +243,125 @@ def transform_log_uniform(x, a, b):
 def transform_normal(x, mu, sigma):
     """The normal prior transform function needed for dynesty.
 
+    Same as scipy.stats.norm.ppf(x, loc=mu, scale=sigma), which also uses
+    ndtri, but without the overhead of scipy.stats.
+
     Parameters
     ----------
-    x : float
+    x : float or ndarray
         The position at which to calculate the prior.
-    mu : float
+    mu : float or ndarray
         The prior mean.
-    sigma : float
+    sigma : float or ndarray
         The prior standard deviation.
 
     Returns
     -------
-    float
+    float or ndarray
         The normal prior transform.
     """
-    return norm.ppf(x, loc=mu, scale=sigma)
+    return mu + sigma*ndtri(x)
 
 
-def ptform(theta, prior1, prior2, priortype):
+def transform_kde(x_joint, kde):
+    """The joint KDE prior transform function needed for dynesty.
+
+    A gaussian_kde is a mixture of Gaussians that share one covariance
+    matrix, one on each of the old posterior samples. Each parameter is
+    drawn in turn from its conditional CDF given the ones before it, so
+    covariances between the parameters are kept.
+
+    Parameters
+    ----------
+    x_joint : ndarray
+        The positions in the unit cube of the parameters with priortype
+        'KDE'.
+    kde : scipy.stats.gaussian_kde
+        The joint prior, with dimensions in the same order as x_joint.
+
+    Returns
+    -------
+    p : ndarray
+        The joint KDE prior transform.
+    """
+    L = np.linalg.cholesky(kde.covariance)
+    centers = kde.dataset.T
+    logw = np.log(kde.weights)
+    # Whitened offset of p from each kernel centre: p = centre + L @ z
+    z = np.zeros_like(centers)
+    p = np.zeros_like(x_joint)
+    for j, u in enumerate(np.clip(x_joint, 1e-15, 1-1e-15)):
+        # Kernel weights, means, and std. dev. conditioned on p[:j]
+        w = np.exp(logw - logsumexp(logw))
+        mean = centers[:, j] + z[:, :j] @ L[j, :j]
+        sigma = L[j, j]
+
+        # Solve CDF(p[j]) = u (or SF = 1-u in the upper tail for precision)
+        def resid(xj):
+            if u <= 0.5:
+                return np.dot(w, ndtr((xj-mean)/sigma)) - u
+            return (1-u) - np.dot(w, ndtr((mean-xj)/sigma))
+        # Each kernel's own u-quantile brackets the mixture's
+        lo = mean.min() + sigma*ndtri(u)
+        hi = mean.max() + sigma*ndtri(u)
+        if resid(lo) >= 0:
+            p[j] = lo
+        elif resid(hi) <= 0:
+            p[j] = hi
+        else:
+            p[j] = brentq(resid, lo, hi, xtol=1e-10*sigma)
+
+        z[:, j] = (p[j] - mean)/sigma
+        logw -= 0.5*z[:, j]**2
+    return p
+
+
+def transform_mn(x_joint, mn):
+    """The multivariate normal prior transform function needed for dynesty.
+
+    Parameters
+    ----------
+    x_joint : ndarray
+        The positions in the unit cube of the parameters with priortype
+        'MN'.
+    mn : scipy.stats.multivariate_normal
+        The joint prior, with dimensions in the same order as x_joint.
+
+    Returns
+    -------
+    ndarray
+        The multivariate normal prior transform.
+    """
+    return mn.mean + np.linalg.cholesky(mn.cov) @ ndtri(x_joint)
+
+
+def load_joint_priors(kde_file=None, mn_file=None):
+    """Load the joint priors used by the 'KDE' and 'MN' priortypes.
+
+    Parameters
+    ----------
+    kde_file : str; optional
+        The path to a pickled scipy.stats.gaussian_kde. Defaults to None.
+    mn_file : str; optional
+        The path to a .npz file with arrays 'mu' (mean vector) and 'cov'
+        (covariance matrix). Defaults to None.
+
+    Returns
+    -------
+    joint_priors : dict
+        The joint priors, keyed by priortype.
+    """
+    joint_priors = {}
+    if kde_file is not None:
+        with open(kde_file, 'rb') as f:
+            joint_priors['KDE'] = pickle.load(f)
+    if mn_file is not None:
+        mn = np.load(mn_file)
+        joint_priors['MN'] = multivariate_normal(mn['mu'], mn['cov'])
+    return joint_priors
+
+
+def ptform(theta, prior1, prior2, priortype, joint_priors=None):
     """Compute the prior transform for nested sampling.
 
     Parameters
@@ -256,23 +376,34 @@ def ptform(theta, prior1, prior2, priortype):
         normal priors.
     priortype : ndarray
         Keywords indicating the type of prior for each free parameter.
+    joint_priors : dict; optional
+        The joint priors from load_joint_priors, keyed by priortype ('KDE'
+        and/or 'MN'). Defaults to None.
 
     Returns
     -------
     p : ndarray
         The prior transform.
     """
+    u_idx = priortype == 'U'
+    lu_idx = priortype == 'LU'
+    n_idx = priortype == 'N'
+    kde_idx = priortype == 'KDE'
+    mn_idx = priortype == 'MN'
+    if not np.all(u_idx | lu_idx | n_idx | kde_idx | mn_idx):
+        raise ValueError("PriorType must be 'U', 'LU', 'N', 'KDE', or 'MN'")
+
+    # Transform all parameters of each prior type at once
     p = np.zeros_like(theta)
-    n = len(theta)
-    for i in range(n):
-        if priortype[i] == 'U':
-            p[i] = transform_uniform(theta[i], prior1[i], prior2[i])
-        elif priortype[i] == 'LU':
-            p[i] = transform_log_uniform(theta[i], prior1[i], prior2[i])
-        elif priortype[i] == 'N':
-            p[i] = transform_normal(theta[i], prior1[i], prior2[i])
-        else:
-            raise ValueError("PriorType must be 'U', 'LU', or 'N'")
+    p[u_idx] = transform_uniform(theta[u_idx], prior1[u_idx], prior2[u_idx])
+    p[lu_idx] = transform_log_uniform(theta[lu_idx], prior1[lu_idx],
+                                      prior2[lu_idx])
+    p[n_idx] = transform_normal(theta[n_idx], prior1[n_idx], prior2[n_idx])
+    if np.any(kde_idx):
+        p[kde_idx] = transform_kde(theta[kde_idx], joint_priors['KDE'])
+    if np.any(mn_idx):
+        p[mn_idx] = transform_mn(theta[mn_idx], joint_priors['MN'])
+
     return p
 
 

@@ -4,6 +4,8 @@ import copy
 from io import StringIO
 import os
 import sys
+import pickle
+import tempfile
 import h5py
 import xarray as xr
 from astraeus import xarrayIO as xrio
@@ -17,6 +19,7 @@ from dynesty import NestedSampler, DynamicNestedSampler
 from dynesty.utils import resample_equal
 
 from .likelihood import (computeRedChiSq, lnprob, ln_like, ptform,
+                         load_joint_priors,
                          update_uncertainty)
 from . import plots_s5 as plots
 from ..lib import astropytable, util
@@ -55,12 +58,14 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
     freenames = lc.freenames
     freepars, prior1, prior2, priortype, indep_vars = \
         group_variables(model)
+    joint_priors = load_joint_priors(meta.kde_prior_file,
+                                     meta.mn_prior_file)
     if meta.old_fitparams is not None:
         freepars = load_old_fitparams(lc, meta, log, freenames,
                                       calling_function)
 
     start_lnprob = lnprob(freepars, lc, model, prior1, prior2, priortype,
-                          freenames)
+                          freenames, joint_priors)
     log.writelog(f'Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
 
     # Plot starting point
@@ -89,24 +94,29 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
             'your initial parameter values are outside of the bounds of its '
             'prior.')
 
-    def neg_lnprob(theta, lc, model, prior1, prior2, priortype, freenames):
-        return -lnprob(theta, lc, model, prior1, prior2, priortype, freenames)
+    def neg_lnprob(theta, lc, model, prior1, prior2, priortype, freenames,
+                   joint_priors):
+        return -lnprob(theta, lc, model, prior1, prior2, priortype, freenames,
+                       joint_priors)
     global lsq_t0
     lsq_t0 = time_pkg.time()
 
-    def callback_full(theta, lc, model, prior1, prior2, priortype, freenames):
+    def callback_full(theta, lc, model, prior1, prior2, priortype, freenames,
+                      joint_priors):
         global lsq_t0
         if (time_pkg.time()-lsq_t0) > 0.5:
             lsq_t0 = time_pkg.time()
             print('Current lnprob = ', lnprob(theta, lc, model, prior1, prior2,
-                                              priortype, freenames), end='\r')
+                                              priortype, freenames,
+                                              joint_priors), end='\r')
 
     def callback(theta):
         return callback_full(theta, lc, model, prior1, prior2, priortype,
-                             freenames)
+                             freenames, joint_priors)
 
     results = minimize(neg_lnprob, freepars,
-                       args=(lc, model, prior1, prior2, priortype, freenames),
+                       args=(lc, model, prior1, prior2, priortype, freenames,
+                             joint_priors),
                        method=meta.lsq_method, tol=meta.lsq_tol,
                        options={'maxiter': meta.lsq_maxiter},
                        callback=callback)
@@ -132,7 +142,7 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
     save_fit(meta, lc, model, calling_function, t_results, freenames)
 
     end_lnprob = lnprob(fit_params, lc, model, prior1, prior2, priortype,
-                        freenames)
+                        freenames, joint_priors)
     log.writelog(f'Ending lnprob: {end_lnprob}', mute=(not meta.verbose))
 
     # Compute reduced chi-squared
@@ -268,6 +278,8 @@ def emceefitter(lc, model, meta, log, **kwargs):
     freenames = lc.freenames
     freepars, prior1, prior2, priortype, indep_vars = \
         group_variables(model)
+    joint_priors = load_joint_priors(meta.kde_prior_file,
+                                     meta.mn_prior_file)
     if meta.old_fitparams is not None:
         freepars = load_old_fitparams(lc, meta, log, freenames, 'emcee')
     ndim = len(freenames)
@@ -293,7 +305,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
                                                  priortype)
 
     start_lnprob = lnprob(np.median(pos, axis=0), lc, model, prior1, prior2,
-                          priortype, freenames)
+                          priortype, freenames, joint_priors)
     log.writelog(f'Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
 
     # Plot starting point
@@ -325,7 +337,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
     # Run emcee burn-in
     sampler = emcee.EnsembleSampler(nwalkers, ndim, lnprob,
                                     args=(lc, model, prior1, prior2,
-                                          priortype, freenames),
+                                          priortype, freenames, joint_priors),
                                     pool=pool)
     log.writelog('Running emcee burn-in and production steps...')
     sampler.run_mcmc(pos, meta.run_nsteps, progress=True)
@@ -385,7 +397,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
     save_fit(meta, lc, model, 'emcee', t_results, freenames, samples)
 
     end_lnprob = lnprob(fit_params, lc, model, prior1, prior2, priortype,
-                        freenames)
+                        freenames, joint_priors)
     log.writelog(f'Ending lnprob: {end_lnprob}', mute=(not meta.verbose))
     acceptance_fraction = np.mean(sampler.acceptance_fraction)
     log.writelog(f"Mean acceptance fraction: {acceptance_fraction:.3f}",
@@ -785,6 +797,54 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
     return pos, nwalkers
 
 
+# The ln_like and ptform arguments held by each dynesty pool process
+_pool_state = {}
+
+
+def _pool_init(path):
+    """Load the ln_like and ptform arguments into a pool worker.
+
+    Parameters
+    ----------
+    path : str
+        The pickle file of the arguments, written by dynestyfitter.
+    """
+    with open(path, 'rb') as f:
+        _pool_state.update(pickle.load(f))
+
+
+def _pool_ln_like(theta):
+    """Call ln_like with the arguments held by this process.
+
+    Parameters
+    ----------
+    theta : ndarray
+        The current estimate of the fitted parameters.
+
+    Returns
+    -------
+    float
+        The log-likelihood value at the position theta.
+    """
+    return ln_like(theta, *_pool_state['logl_args'])
+
+
+def _pool_ptform(theta):
+    """Call ptform with the arguments held by this process.
+
+    Parameters
+    ----------
+    theta : ndarray
+        The position in the unit cube.
+
+    Returns
+    -------
+    ndarray
+        The prior transform.
+    """
+    return ptform(theta, *_pool_state['ptform_args'])
+
+
 def dynestyfitter(lc, model, meta, log, **kwargs):
     """Perform sampling using dynesty.
 
@@ -816,6 +876,8 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     # Group the different variable types
     freenames = lc.freenames
     freepars, prior1, prior2, priortype, indep_vars = group_variables(model)
+    joint_priors = load_joint_priors(meta.kde_prior_file,
+                                     meta.mn_prior_file)
     if meta.old_fitparams is not None:
         freepars = load_old_fitparams(lc, meta, log, freenames, fittername)
 
@@ -840,7 +902,7 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
 
     # Initial log-likelihood
     start_lnprob = lnprob(freepars, lc, model, prior1, prior2, priortype,
-                          freenames)
+                          freenames, joint_priors)
     log.writelog(f'  Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
 
     # Plot starting point
@@ -862,13 +924,27 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
                                     fitter=fittername+'StartingPoint')
 
     # Set up multiprocessing if applicable
+    p_args = [prior1, prior2, priortype, joint_priors]
     if meta.ncpu > 1:
-        pool = Pool(meta.ncpu)
+        # Give each worker the lightcurve and model once, rather than
+        # pickling them again with every task. Workers load them from a
+        # file because large initargs make worker start-up serial under
+        # the 'spawn' start method (the default on macOS).
+        fd, pool_file = tempfile.mkstemp(suffix='.pkl')
+        with os.fdopen(fd, 'wb') as f:
+            pickle.dump({'logl_args': l_args, 'ptform_args': p_args}, f)
+        pool = Pool(meta.ncpu, initializer=_pool_init, initargs=(pool_file,))
         queue_size = meta.ncpu
+        # The main process uses the original objects
+        _pool_state.update(logl_args=l_args, ptform_args=p_args)
+        loglike, prior_transform = _pool_ln_like, _pool_ptform
+        logl_args, ptform_args = None, None
     else:
         meta.ncpu = 1
         pool = None
         queue_size = None
+        loglike, prior_transform = ln_like, ptform
+        logl_args, ptform_args = l_args, p_args
 
     # Choose between dynamic and static nested sampling
     if meta.run_dynamic:
@@ -877,9 +953,9 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
             log.writelog(nlive_log, mute=(not meta.verbose))
 
         sampler = DynamicNestedSampler(
-            ln_like, ptform, ndims, pool=pool,
+            loglike, prior_transform, ndims, pool=pool,
             queue_size=queue_size, bound=bound, sample=sample,
-            logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+            logl_args=logl_args, ptform_args=ptform_args)
 
         # Handle 'auto' for meta.run_nlive_batch
         nlive_batch = meta.run_nlive_batch
@@ -900,9 +976,9 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
             log.writelog(nlive_log, mute=(not meta.verbose))
 
         sampler = NestedSampler(
-            ln_like, ptform, ndims, nlive=nlive, pool=pool,
+            loglike, prior_transform, ndims, nlive=nlive, pool=pool,
             queue_size=queue_size, bound=bound, sample=sample,
-            logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+            logl_args=logl_args, ptform_args=ptform_args)
 
         # Run the sampler
         sampler.run_nested(dlogz=meta.run_tol, print_progress=True)
@@ -914,6 +990,8 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     if meta.ncpu > 1:
         pool.close()
         pool.join()
+        os.remove(pool_file)
+        _pool_state.clear()
 
     # Log summary of results
     log.writelog('', mute=(not meta.verbose))
@@ -957,7 +1035,7 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
 
     # Final log-likelihood
     end_lnprob = lnprob(fit_params, lc, model, prior1, prior2, priortype,
-                        freenames)
+                        freenames, joint_priors)
     log.writelog(f'Ending lnprob: {end_lnprob}', mute=(not meta.verbose))
 
     # Compute reduced chi-squared

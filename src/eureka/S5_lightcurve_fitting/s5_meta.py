@@ -119,6 +119,10 @@ class S5MetaClass(MetaClass):
 
         # General fitter, fitparams CSV file to resume from
         self.old_fitparams = getattr(self, 'old_fitparams', None)
+        # General fitter, joint priors: a pickled scipy.stats.gaussian_kde
+        # for 'KDE' priors, and an .npz with 'mu' and 'cov' for 'MN' priors
+        self.kde_prior_file = getattr(self, 'kde_prior_file', None)
+        self.mn_prior_file = getattr(self, 'mn_prior_file', None)
 
         # lsq inputs
         self.lsq_method = getattr(self, 'lsq_method', 'Powell')

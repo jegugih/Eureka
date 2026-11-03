@@ -108,7 +108,7 @@ class LorentzianModel(Model):
                 ut[rhs] = (time[rhs]-t0)/params.lor_hwhm_rhs
                 lorentzian[lhs] = 1 + params.lor_amp_lhs/(1 + ut[lhs]**p)
                 baseline = 1 + params.lor_amp_lhs - params.lor_amp_rhs
-                lorentzian[rhs] = baseline+params.lor_amp_rhs/(1+ut[rhs]**p)
+                lorentzian[rhs] = baseline+params.lor_amp_rhs/(1+ut[rhs]**p)  # Warning: this can result in a constant offset
             elif (params.lor_hwhm is None) and \
                     (params.lor_amp_lhs is None) and \
                     (params.lor_amp_rhs is None):
@@ -117,9 +117,9 @@ class LorentzianModel(Model):
                 rhs = np.ma.where(time > t0)
                 # Compute asymmetric Lorentzian with constant baseline
                 ut = np.ma.zeros(time.shape)
-                ut[lhs] = (time[lhs]-t0)/params.lor_hwhm_lhs
+                ut[lhs] = (t0-time[lhs])/params.lor_hwhm_lhs
                 ut[rhs] = (time[rhs]-t0)/params.lor_hwhm_rhs
-                lorentzian = 1 + params.lor_amp_lhs/(1 + ut**p)
+                lorentzian = 1 + params.lor_amp/(1 + ut**p)
             elif (params.lor_hwhm_lhs is None) and \
                     (params.lor_hwhm_rhs is None) and \
                     (params.lor_amp_lhs is None) and \

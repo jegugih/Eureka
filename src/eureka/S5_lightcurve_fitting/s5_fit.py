@@ -527,10 +527,12 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
     CommonModeModel = m.CommonModeModel
     DampedOscillatorModel = m.DampedOscillatorModel
     ExpRampModel = m.ExpRampModel
+    FlareModel = m.FlareModel
     FleckTransitModel = m.FleckTransitModel
     GPModel = m.GPModel
     HarmonicaTransitModel = m.HarmonicaTransitModel
     HSTRampModel = m.HSTRampModel
+    LEModel = m.LEModel
     LorentzianModel = m.LorentzianModel
     PoetEclipseModel = m.PoetEclipseModel
     PoetPCModel = m.PoetPCModel
@@ -772,6 +774,19 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                                       multwhite=lc_model.multwhite,
                                       nints=lc_model.nints)
         modellist.append(t_osc)
+    if 'le' in meta.run_myfuncs:
+        t_le = LEModel(parameters=params,
+                       fmt='r--', log=log, time=time,
+                       time_units=time_units,
+                       freenames=freenames,
+                       longparamlist=lc_model.longparamlist,
+                       nchannel=chanrng,
+                       nchannel_fitted=nchannel_fitted,
+                       fitted_channels=fitted_channels,
+                       paramtitles=paramtitles,
+                       multwhite=lc_model.multwhite,
+                       nints=lc_model.nints)
+        modellist.append(t_le)
     if 'lorentzian' in meta.run_myfuncs:
         t_lorentzian = LorentzianModel(parameters=params,
                                        fmt='r--', log=log, time=time,
@@ -810,6 +825,18 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                            multwhite=lc_model.multwhite,
                            nints=lc_model.nints)
         modellist.append(t_step)
+    if 'flare' in meta.run_myfuncs:
+        t_flare = FlareModel(parameters=params, fmt='r--',
+                             log=log, time=time, time_units=time_units,
+                             freenames=freenames,
+                             longparamlist=lc_model.longparamlist,
+                             nchannel=chanrng,
+                             nchannel_fitted=nchannel_fitted,
+                             fitted_channels=fitted_channels,
+                             paramtitles=paramtitles,
+                             multwhite=lc_model.multwhite,
+                             nints=lc_model.nints)
+        modellist.append(t_flare)
     if 'expramp' in meta.run_myfuncs:
         t_expramp = ExpRampModel(parameters=params, fmt='r--',
                                  log=log, time=time, time_units=time_units,
