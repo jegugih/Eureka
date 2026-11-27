@@ -439,7 +439,9 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
     else:
         y_param = meta.y_param
 
-    if 'dynesty' in fit_methods:
+    if 'nautilus' in fit_methods:
+        fitter = 'nautilus'
+    elif 'dynesty' in fit_methods:
         if meta.run_dynamic:
             fitter = 'dynamicdynesty'
         else:
@@ -461,7 +463,7 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
     medians = []
     errs = []
 
-    if fitter in ['dynamicdynesty', 'dynesty', 'emcee', 'nuts']:
+    if fitter in ['dynamicdynesty', 'dynesty', 'nautilus', 'emcee', 'nuts']:
         fname = f'S5_{fitter}_fitparams_{channel_key}.csv'
         fitted_values = pd.read_csv(meta.inputdir+fname, escapechar='#',
                                     skipinitialspace=True)
@@ -730,7 +732,9 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
     samples : list
         A list of sample arrays, one for each channel.
     """
-    if 'dynesty' in fit_methods:
+    if 'nautilus' in fit_methods:
+        fitter = 'nautilus'
+    elif 'dynesty' in fit_methods:
         if meta.run_dynamic:
             fitter = 'dynamicdynesty'
         else:
@@ -749,7 +753,7 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
                          f'{fit_methods}')
     meta.fitter = fitter
 
-    if fitter in ['dynamicdynesty', 'dynesty', 'emcee', 'nuts']:
+    if fitter in ['dynamicdynesty', 'dynesty', 'nautilus', 'emcee', 'nuts']:
         if meta.sharedp:
             niter = 1
         else:

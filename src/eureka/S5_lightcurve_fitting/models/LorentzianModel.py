@@ -97,7 +97,9 @@ class LorentzianModel(Model):
                 lhs = np.ma.where(t <= t0)
                 rhs = np.ma.where(t > t0)
                 ut = np.ma.zeros(t.shape)
-                ut[lhs] = (t[lhs] - t0) / hwhm_lhs
+                # t0 - t (not t - t0) so that a non-integer lor_power
+                # never raises a negative number to a fractional power
+                ut[lhs] = (t0 - t[lhs]) / hwhm_lhs
                 ut[rhs] = (t[rhs] - t0) / hwhm_rhs
 
                 piece = 1. + amp / (1. + ut**power)

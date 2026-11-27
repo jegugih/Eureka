@@ -150,6 +150,8 @@ class LightCurve(m.Model):
             self.fitter_func = fitters.emceefitter
         elif fitter == 'dynesty':
             self.fitter_func = fitters.dynestyfitter
+        elif fitter == 'nautilus':
+            self.fitter_func = fitters.nautilusfitter
         elif fitter == 'exoplanet':
             raise NotImplementedError(
                 'PyMC3/starry support within Eureka! had to be dropped because'

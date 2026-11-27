@@ -1,6 +1,8 @@
 import copy
 import os
 import sys
+import pickle
+import tempfile
 import time as time_pkg
 from io import StringIO
 from multiprocessing import Pool
@@ -22,7 +24,7 @@ from ..lib.split_channels import get_trim
 from . import plots_s5 as plots
 from .likelihood import (
     computeRedChiSq, ln_like, lnprob, ptform,
-    update_uncertainty
+    load_joint_priors, update_uncertainty
 )
 
 
@@ -127,12 +129,14 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
     freenames = lc.freenames
     freepars, prior1, prior2, priortype, indep_vars = \
         group_variables(model)
+    joint_priors = load_joint_priors(meta.kde_prior_file,
+                                     meta.mn_prior_file)
     if meta.old_fitparams is not None:
         freepars = load_old_fitparams(lc, meta, log, freenames,
                                       calling_function)
 
     start_lnprob = lnprob(freepars, lc, model, prior1, prior2, priortype,
-                          freenames)
+                          freenames, joint_priors)
     log.writelog(f'Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
 
     # Plot starting point
@@ -161,24 +165,29 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
             'your initial parameter values are outside of the bounds of its '
             'prior.')
 
-    def neg_lnprob(theta, lc, model, prior1, prior2, priortype, freenames):
-        return -lnprob(theta, lc, model, prior1, prior2, priortype, freenames)
+    def neg_lnprob(theta, lc, model, prior1, prior2, priortype, freenames,
+                   joint_priors):
+        return -lnprob(theta, lc, model, prior1, prior2, priortype, freenames,
+                       joint_priors)
     global lsq_t0
     lsq_t0 = time_pkg.time()
 
-    def callback_full(theta, lc, model, prior1, prior2, priortype, freenames):
+    def callback_full(theta, lc, model, prior1, prior2, priortype, freenames,
+                      joint_priors):
         global lsq_t0
         if (time_pkg.time()-lsq_t0) > 0.5:
             lsq_t0 = time_pkg.time()
             print('Current lnprob = ', lnprob(theta, lc, model, prior1, prior2,
-                                              priortype, freenames), end='\r')
+                                              priortype, freenames,
+                                              joint_priors), end='\r')
 
     def callback(theta):
         return callback_full(theta, lc, model, prior1, prior2, priortype,
-                             freenames)
+                             freenames, joint_priors)
 
     results = minimize(neg_lnprob, freepars,
-                       args=(lc, model, prior1, prior2, priortype, freenames),
+                       args=(lc, model, prior1, prior2, priortype, freenames,
+                             joint_priors),
                        method=meta.lsq_method, tol=meta.lsq_tol,
                        options={'maxiter': meta.lsq_maxiter},
                        callback=callback)
@@ -198,13 +207,14 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
 
     model.update(fit_params)
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, time=lc.time,
+                                    params=model.parameters)
 
     # Save the fit ASAP
     save_fit(meta, lc, model, calling_function, t_results, freenames)
 
     end_lnprob = lnprob(fit_params, lc, model, prior1, prior2, priortype,
-                        freenames)
+                        freenames, joint_priors)
     log.writelog(f'Ending lnprob: {end_lnprob}', mute=(not meta.verbose))
 
     # Compute reduced chi-squared
@@ -340,6 +350,8 @@ def emceefitter(lc, model, meta, log, **kwargs):
     freenames = lc.freenames
     freepars, prior1, prior2, priortype, indep_vars = \
         group_variables(model)
+    joint_priors = load_joint_priors(meta.kde_prior_file,
+                                     meta.mn_prior_file)
     if meta.old_fitparams is not None:
         freepars = load_old_fitparams(lc, meta, log, freenames, 'emcee')
     ndim = len(freenames)
@@ -365,7 +377,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
                                                  priortype)
 
     start_lnprob = lnprob(np.median(pos, axis=0), lc, model, prior1, prior2,
-                          priortype, freenames)
+                          priortype, freenames, joint_priors)
     log.writelog(f'Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
 
     # Plot starting point
@@ -397,7 +409,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
     # Run emcee burn-in
     sampler = emcee.EnsembleSampler(nwalkers, ndim, lnprob,
                                     args=(lc, model, prior1, prior2,
-                                          priortype, freenames),
+                                          priortype, freenames, joint_priors),
                                     pool=pool)
     log.writelog('Running emcee burn-in and production steps...')
     sampler.run_mcmc(pos, meta.run_nsteps, progress=True)
@@ -451,13 +463,14 @@ def emceefitter(lc, model, meta, log, **kwargs):
     model.update(fit_params)
     model.errs = dict(zip(freenames, errs))
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, time=lc.time,
+                                    params=model.parameters)
 
     # Save the fit ASAP so plotting errors don't make you lose everything
     save_fit(meta, lc, model, 'emcee', t_results, freenames, samples)
 
     end_lnprob = lnprob(fit_params, lc, model, prior1, prior2, priortype,
-                        freenames)
+                        freenames, joint_priors)
     log.writelog(f'Ending lnprob: {end_lnprob}', mute=(not meta.verbose))
     acceptance_fraction = np.mean(sampler.acceptance_fraction)
     log.writelog(f"Mean acceptance fraction: {acceptance_fraction:.3f}",
@@ -857,195 +870,91 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
     return pos, nwalkers
 
 
-def dynestyfitter(lc, model, meta, log, **kwargs):
-    """Perform sampling using dynesty.
+# The ln_like and ptform arguments held by each dynesty pool process
+_pool_state = {}
+
+
+def _pool_init(path):
+    """Load the ln_like and ptform arguments into a pool worker.
+
+    Parameters
+    ----------
+    path : str
+        The pickle file of the arguments, written by dynestyfitter.
+    """
+    with open(path, 'rb') as f:
+        _pool_state.update(pickle.load(f))
+
+
+def _pool_ln_like(theta):
+    """Call ln_like with the arguments held by this process.
+
+    Parameters
+    ----------
+    theta : ndarray
+        The current estimate of the fitted parameters.
+
+    Returns
+    -------
+    float
+        The log-likelihood value at the position theta.
+    """
+    return ln_like(theta, *_pool_state['logl_args'])
+
+
+def _pool_ptform(theta):
+    """Call ptform with the arguments held by this process.
+
+    Parameters
+    ----------
+    theta : ndarray
+        The position in the unit cube.
+
+    Returns
+    -------
+    ndarray
+        The prior transform.
+    """
+    return ptform(theta, *_pool_state['ptform_args'])
+
+
+def _finish_sampler_fit(lc, model, meta, log, fittername, freenames, samples,
+                        q, mean_params, errs, prior_args):
+    """Store, save, log and plot the result of a sampler fit.
+
+    Shared by dynestyfitter and nautilusfitter.
 
     Parameters
     ----------
     lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
         The lightcurve data object.
     model : eureka.S5_lightcurve_fitting.models.CompositeModel
-        The composite model to fit.
+        The composite model that was fitted.
     meta : eureka.lib.readECF.MetaClass
         The metadata object.
     log : logedit.Logedit
         The open log in which notes from this step can be added.
-    **kwargs : dict
-        Arbitrary keyword arguments.
+    fittername : str
+        The fitter name used in the output file names.
+    freenames : list
+        The names of the fitted parameters.
+    samples : ndarray
+        The equal-weight posterior samples, shape (nsamples, ndim).
+    q : ndarray
+        The 16th, 50th and 84th percentiles, shape (3, ndim).
+    mean_params : ndarray
+        The posterior means.
+    errs : ndarray
+        The posterior standard deviations.
+    prior_args : tuple
+        (prior1, prior2, priortype, joint_priors), as used by lnprob.
 
     Returns
     -------
     best_model : eureka.S5_lightcurve_fitting.models.CompositeModel
         The composite model after fitting.
-
-    Notes
-    -----
-    Uses either dynesty's static or dynamic nested sampling based on
-    the `meta.run_dynamic` flag.
     """
-    fittername = 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
-
-    # Group the different variable types
-    freenames = lc.freenames
-    freepars, prior1, prior2, priortype, indep_vars = group_variables(model)
-    if meta.old_fitparams is not None:
-        freepars = load_old_fitparams(lc, meta, log, freenames, fittername)
-
-    # Set up common dynesty parameters
-    ndims = len(freepars)
-    bound = meta.run_bound
-    sample = meta.run_sample
-    l_args = [lc, model, freenames]
-    meta.checkpoint_file = None
-    if meta.dynesty_checkpoint or meta.dynesty_resume:
-        meta.checkpoint_file = _get_dynesty_checkpoint_file(meta, lc,
-                                                            fittername)
-        log.writelog('  Dynesty checkpoint file: '
-                     f'{meta.checkpoint_file}')
-        log.writelog('  Dynesty checkpoint cadence: '
-                     f'{meta.dynesty_checkpoint_every} seconds')
-    meta.old_checkpoint_file = None
-    if meta.dynesty_resume:
-        meta.old_checkpoint_file = _get_old_dynesty_checkpoint_file(
-            meta, lc, fittername)
-        if not os.path.exists(meta.old_checkpoint_file):
-            raise FileNotFoundError(
-                'Old dynesty checkpoint file does not exist: '
-                f'{meta.old_checkpoint_file}')
-        log.writelog('  Resuming dynesty run from existing checkpoint: '
-                     f'{meta.old_checkpoint_file}')
-
-    run_kwargs = {'print_progress': True}
-    if meta.dynesty_checkpoint or meta.dynesty_resume:
-        run_kwargs['checkpoint_file'] = meta.checkpoint_file
-        run_kwargs['checkpoint_every'] = meta.dynesty_checkpoint_every
-    if meta.dynesty_resume:
-        run_kwargs['resume'] = True
-
-    if meta.dynesty_maxiter is not None:
-        run_kwargs['maxiter'] = meta.dynesty_maxiter
-    if meta.dynesty_maxcall is not None:
-        run_kwargs['maxcall'] = meta.dynesty_maxcall
-
-    # Handle 'min' for meta.run_nlive
-    nlive = meta.run_nlive
-    min_nlive = int(np.ceil(ndims * (ndims + 1) // 2))
-    if nlive == 'min':
-        nlive = min_nlive
-        nlive_log = (f'  Setting run_nlive = {nlive} (minimum '
-                     f'recommended for ndim = {ndims})')
-    elif nlive < min_nlive:
-        nlive_log = (f'**** WARNING: You should set run_nlive to at least '
-                     f'{min_nlive} ****')
-    else:
-        nlive_log = None
-
-    # Initial log-likelihood
-    start_lnprob = lnprob(freepars, lc, model, prior1, prior2, priortype,
-                          freenames)
-    log.writelog(f'  Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
-
-    # Plot starting point
-    if meta.isplots_S5 >= 1:
-        plots.plot_fit(lc, model, meta, fitter=fittername+'StartingPoint')
-        # Plot GP starting point
-        if model.GP:
-            plots.plot_GP_components(lc, model, meta,
-                                     fitter=fittername+'StartingPoint')
-
-    # Plot star spots starting point
-    if 'fleck_tr' in meta.run_myfuncs and meta.isplots_S5 >= 3:
-        plots.plot_fleck_star(lc, model, meta, fittername+'StartingPoint')
-
-    # Plot Harmonica string starting point
-    if ('harmonica_tr' in meta.run_myfuncs and 'a1' in freenames
-            and meta.isplots_S5 >= 3):
-        plots.plot_harmonica_string(lc, model, meta,
-                                    fitter=fittername+'StartingPoint')
-
-    # Set up multiprocessing if applicable
-    if meta.ncpu > 1:
-        pool = Pool(meta.ncpu)
-        queue_size = meta.ncpu
-    else:
-        meta.ncpu = 1
-        pool = None
-        queue_size = None
-
-    # Choose between dynamic and static nested sampling
-    if meta.run_dynamic:
-        log.writelog('  Using dynamic nested sampling...')
-        if nlive_log is not None:
-            log.writelog(nlive_log, mute=(not meta.verbose))
-
-        if meta.dynesty_resume:
-            sampler = DynamicNestedSampler.restore(meta.old_checkpoint_file,
-                                                   pool=pool)
-        else:
-            sampler = DynamicNestedSampler(
-                ln_like, ptform, ndims, pool=pool,
-                queue_size=queue_size, bound=bound, sample=sample,
-                logl_args=l_args, ptform_args=[prior1, prior2, priortype])
-
-        # Handle 'auto' for meta.run_nlive_batch
-        nlive_batch = meta.run_nlive_batch
-        if nlive_batch == 'auto':
-            nlive_batch = max(25, nlive // 2)
-            log.writelog(f'  Setting run_nlive_batch = {nlive_batch} (auto '
-                         f'default based on run_nlive = {nlive})',
-                         mute=(not meta.verbose))
-
-        # Run the sampler
-        sampler.run_nested(nlive_init=nlive, nlive_batch=nlive_batch,
-                           dlogz_init=meta.run_tol,
-                           wt_kwargs={"pfrac": meta.run_pfrac},
-                           **run_kwargs)
-    else:
-        log.writelog('  Using static nested sampling...')
-        if nlive_log is not None:
-            log.writelog(nlive_log, mute=(not meta.verbose))
-
-        if meta.dynesty_resume:
-            sampler = NestedSampler.restore(meta.old_checkpoint_file,
-                                            pool=pool)
-        else:
-            sampler = NestedSampler(
-                ln_like, ptform, ndims, nlive=nlive, pool=pool,
-                queue_size=queue_size, bound=bound, sample=sample,
-                logl_args=l_args, ptform_args=[prior1, prior2, priortype])
-
-        # Run the sampler
-        sampler.run_nested(dlogz=meta.run_tol, **run_kwargs)
-
-    # Get the results from the sampler
-    res = sampler.results
-
-    # Clean up pool
-    if meta.ncpu > 1:
-        pool.close()
-        pool.join()
-
-    # Log summary of results
-    log.writelog('', mute=(not meta.verbose))
-    # Need to temporarily redirect output since res.summar() prints rather
-    # than returns a string
-    old_stdout = sys.stdout
-    sys.stdout = mystdout = StringIO()
-    res.summary()
-    sys.stdout = old_stdout
-    log.writelog(mystdout.getvalue(), mute=(not meta.verbose))
-
-    # Extract posterior samples
-    weights = np.exp(res.logwt - res.logz[-1])
-    samples = resample_equal(res.samples, weights)
-    log.writelog('Number of posterior samples is {}'.format(len(samples)),
-                 mute=(not meta.verbose))
-
-    # Record median + percentiles
-    q = np.percentile(samples, [16, 50, 84], axis=0)
     fit_params = q[1]  # median
-    mean_params = np.mean(samples, axis=0)
-    errs = np.std(samples, axis=0)
 
     # Create table of results
     t_results = table.Table([freenames, mean_params, q[0]-q[1], q[2]-q[1],
@@ -1060,21 +969,22 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     model.update(fit_params)
     model.errs = dict(zip(freenames, errs))
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, time=lc.time,
+                                    params=model.parameters)
 
     # Save the fit ASAP so plotting errors don't make you lose everything
     save_fit(meta, lc, model, fittername, t_results, freenames, samples)
 
     # Final log-likelihood
-    end_lnprob = lnprob(fit_params, lc, model, prior1, prior2, priortype,
-                        freenames)
+    end_lnprob = lnprob(fit_params, lc, model, *prior_args[:3],
+                        freenames, prior_args[3])
     log.writelog(f'Ending lnprob: {end_lnprob}', mute=(not meta.verbose))
 
     # Compute reduced chi-squared
     chi2red = computeRedChiSq(lc, log, model, meta, freenames)
 
     log.writelog(f'\n{fittername.upper()} RESULTS:')
-    for i in range(ndims):
+    for i in range(len(freenames)):
         if 'scatter_mult' in freenames[i]:
             chan = freenames[i].split('_')[-1]
             if chan.isnumeric():
@@ -1140,6 +1050,432 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     return best_model
 
 
+def dynestyfitter(lc, model, meta, log, **kwargs):
+    """Perform sampling using dynesty.
+
+    Parameters
+    ----------
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    model : eureka.S5_lightcurve_fitting.models.CompositeModel
+        The composite model to fit.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    log : logedit.Logedit
+        The open log in which notes from this step can be added.
+    **kwargs : dict
+        Arbitrary keyword arguments.
+
+    Returns
+    -------
+    best_model : eureka.S5_lightcurve_fitting.models.CompositeModel
+        The composite model after fitting.
+
+    Notes
+    -----
+    Uses either dynesty's static or dynamic nested sampling based on
+    the `meta.run_dynamic` flag.
+    """
+    fittername = 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
+
+    # Group the different variable types
+    freenames = lc.freenames
+    freepars, prior1, prior2, priortype, indep_vars = group_variables(model)
+    joint_priors = load_joint_priors(meta.kde_prior_file,
+                                     meta.mn_prior_file)
+    if meta.old_fitparams is not None:
+        freepars = load_old_fitparams(lc, meta, log, freenames, fittername)
+
+    # Set up common dynesty parameters
+    ndims = len(freepars)
+    bound = meta.run_bound
+    sample = meta.run_sample
+    l_args = [lc, model, freenames]
+    meta.checkpoint_file = None
+    if meta.dynesty_checkpoint or meta.dynesty_resume:
+        meta.checkpoint_file = _get_dynesty_checkpoint_file(meta, lc,
+                                                            fittername)
+        log.writelog('  Dynesty checkpoint file: '
+                     f'{meta.checkpoint_file}')
+        log.writelog('  Dynesty checkpoint cadence: '
+                     f'{meta.dynesty_checkpoint_every} seconds')
+    meta.old_checkpoint_file = None
+    if meta.dynesty_resume:
+        meta.old_checkpoint_file = _get_old_dynesty_checkpoint_file(
+            meta, lc, fittername)
+        if not os.path.exists(meta.old_checkpoint_file):
+            raise FileNotFoundError(
+                'Old dynesty checkpoint file does not exist: '
+                f'{meta.old_checkpoint_file}')
+        log.writelog('  Resuming dynesty run from existing checkpoint: '
+                     f'{meta.old_checkpoint_file}')
+
+    run_kwargs = {'print_progress': True}
+    if meta.dynesty_checkpoint or meta.dynesty_resume:
+        run_kwargs['checkpoint_file'] = meta.checkpoint_file
+        run_kwargs['checkpoint_every'] = meta.dynesty_checkpoint_every
+    if meta.dynesty_resume:
+        run_kwargs['resume'] = True
+
+    if meta.dynesty_maxiter is not None:
+        run_kwargs['maxiter'] = meta.dynesty_maxiter
+    if meta.dynesty_maxcall is not None:
+        run_kwargs['maxcall'] = meta.dynesty_maxcall
+
+    # Handle 'min' for meta.run_nlive
+    nlive = meta.run_nlive
+    min_nlive = int(np.ceil(ndims * (ndims + 1) // 2))
+    if nlive == 'min':
+        nlive = min_nlive
+        nlive_log = (f'  Setting run_nlive = {nlive} (minimum '
+                     f'recommended for ndim = {ndims})')
+    elif nlive < min_nlive:
+        nlive_log = (f'**** WARNING: You should set run_nlive to at least '
+                     f'{min_nlive} ****')
+    else:
+        nlive_log = None
+
+    # Initial log-likelihood
+    start_lnprob = lnprob(freepars, lc, model, prior1, prior2, priortype,
+                          freenames, joint_priors)
+    log.writelog(f'  Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
+
+    # Plot starting point
+    if meta.isplots_S5 >= 1:
+        plots.plot_fit(lc, model, meta, fitter=fittername+'StartingPoint')
+        # Plot GP starting point
+        if model.GP:
+            plots.plot_GP_components(lc, model, meta,
+                                     fitter=fittername+'StartingPoint')
+
+    # Plot star spots starting point
+    if 'fleck_tr' in meta.run_myfuncs and meta.isplots_S5 >= 3:
+        plots.plot_fleck_star(lc, model, meta, fittername+'StartingPoint')
+
+    # Plot Harmonica string starting point
+    if ('harmonica_tr' in meta.run_myfuncs and 'a1' in freenames
+            and meta.isplots_S5 >= 3):
+        plots.plot_harmonica_string(lc, model, meta,
+                                    fitter=fittername+'StartingPoint')
+
+    # Set up multiprocessing if applicable
+    p_args = [prior1, prior2, priortype, joint_priors]
+    if meta.ncpu > 1:
+        # Give each worker the lightcurve and model once, rather than
+        # pickling them again with every task. Workers load them from a
+        # file because large initargs make worker start-up serial under
+        # the 'spawn' start method (the default on macOS).
+        fd, pool_file = tempfile.mkstemp(suffix='.pkl')
+        with os.fdopen(fd, 'wb') as f:
+            pickle.dump({'logl_args': l_args, 'ptform_args': p_args}, f)
+        pool = Pool(meta.ncpu, initializer=_pool_init, initargs=(pool_file,))
+        queue_size = meta.ncpu
+        # The main process uses the original objects
+        _pool_state.update(logl_args=l_args, ptform_args=p_args)
+        loglike, prior_transform = _pool_ln_like, _pool_ptform
+        logl_args, ptform_args = None, None
+    else:
+        meta.ncpu = 1
+        pool = None
+        queue_size = None
+        loglike, prior_transform = ln_like, ptform
+        logl_args, ptform_args = l_args, p_args
+
+    # Choose between dynamic and static nested sampling
+    if meta.run_dynamic:
+        log.writelog('  Using dynamic nested sampling...')
+        if nlive_log is not None:
+            log.writelog(nlive_log, mute=(not meta.verbose))
+
+        if meta.dynesty_resume:
+            sampler = DynamicNestedSampler.restore(meta.old_checkpoint_file,
+                                                   pool=pool)
+        else:
+            sampler = DynamicNestedSampler(
+                loglike, prior_transform, ndims, pool=pool,
+                queue_size=queue_size, bound=bound, sample=sample,
+                logl_args=logl_args, ptform_args=ptform_args)
+
+        # Handle 'auto' for meta.run_nlive_batch
+        nlive_batch = meta.run_nlive_batch
+        if nlive_batch == 'auto':
+            nlive_batch = max(25, nlive // 2)
+            log.writelog(f'  Setting run_nlive_batch = {nlive_batch} (auto '
+                         f'default based on run_nlive = {nlive})',
+                         mute=(not meta.verbose))
+
+        # Run the sampler
+        sampler.run_nested(nlive_init=nlive, nlive_batch=nlive_batch,
+                           dlogz_init=meta.run_tol,
+                           wt_kwargs={"pfrac": meta.run_pfrac},
+                           **run_kwargs)
+    else:
+        log.writelog('  Using static nested sampling...')
+        if nlive_log is not None:
+            log.writelog(nlive_log, mute=(not meta.verbose))
+
+        if meta.dynesty_resume:
+            sampler = NestedSampler.restore(meta.old_checkpoint_file,
+                                            pool=pool)
+        else:
+            sampler = NestedSampler(
+                loglike, prior_transform, ndims, nlive=nlive, pool=pool,
+                queue_size=queue_size, bound=bound, sample=sample,
+                logl_args=logl_args, ptform_args=ptform_args)
+
+        # Run the sampler
+        sampler.run_nested(dlogz=meta.run_tol, **run_kwargs)
+
+    # Get the results from the sampler
+    res = sampler.results
+
+    # Clean up pool
+    if meta.ncpu > 1:
+        pool.close()
+        pool.join()
+        os.remove(pool_file)
+        _pool_state.clear()
+
+    # Log summary of results
+    log.writelog('', mute=(not meta.verbose))
+    # Need to temporarily redirect output since res.summar() prints rather
+    # than returns a string
+    old_stdout = sys.stdout
+    sys.stdout = mystdout = StringIO()
+    res.summary()
+    sys.stdout = old_stdout
+    log.writelog(mystdout.getvalue(), mute=(not meta.verbose))
+
+    # Extract posterior samples
+    weights = np.exp(res.logwt - res.logz[-1])
+    samples = resample_equal(res.samples, weights)
+    log.writelog('Number of posterior samples is {}'.format(len(samples)),
+                 mute=(not meta.verbose))
+
+    # Record median + percentiles
+    q = np.percentile(samples, [16, 50, 84], axis=0)
+    mean_params = np.mean(samples, axis=0)
+    errs = np.std(samples, axis=0)
+
+    return _finish_sampler_fit(lc, model, meta, log, fittername, freenames,
+                               samples, q, mean_params, errs,
+                               (prior1, prior2, priortype, joint_priors))
+
+
+def _channel_tag(lc):
+    """The channel tag used in the names of the S5 output files.
+
+    Parameters
+    ----------
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+
+    Returns
+    -------
+    str
+        '_white', '_shared' or '_ch<number>'.
+    """
+    if lc.white:
+        return '_white'
+    elif lc.share:
+        return '_shared'
+    return f'_ch{str(lc.channel).zfill(len(str(lc.nchannel)))}'
+
+
+def _weighted_quantiles(x, w, qs):
+    """Quantiles of weighted samples.
+
+    Parameters
+    ----------
+    x : ndarray
+        The sample values.
+    w : ndarray
+        The sample weights (need not be normalized).
+    qs : array-like
+        The quantiles, between 0 and 1.
+
+    Returns
+    -------
+    ndarray
+        The quantiles, interpolated in the weighted CDF evaluated at the
+        sample centres.
+    """
+    order = np.argsort(x)
+    x, w = x[order], w[order]
+    cdf = (np.cumsum(w) - 0.5*w)/np.sum(w)
+    return np.interp(qs, cdf, x)
+
+
+def nautilusfitter(lc, model, meta, log, **kwargs):
+    """Perform sampling using nautilus.
+
+    Parameters
+    ----------
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    model : eureka.S5_lightcurve_fitting.models.CompositeModel
+        The composite model to fit.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    log : logedit.Logedit
+        The open log in which notes from this step can be added.
+    **kwargs : dict
+        Arbitrary keyword arguments.
+
+    Returns
+    -------
+    best_model : eureka.S5_lightcurve_fitting.models.CompositeModel
+        The composite model after fitting.
+
+    Notes
+    -----
+    nautilus (Lange 2023, MNRAS, 525, 3181) is an importance nested sampler
+    with bounds learned by neural networks. Every likelihood evaluation
+    enters the posterior with an importance weight, so the percentiles, means
+    and standard deviations are computed from the weighted points. Those are
+    saved in S5_nautilus_weighted_<channel>.h5 (one dataset per free
+    parameter, plus log_w and log_l). S5_nautilus_samples_<channel>.h5 holds
+    an equal-weight posterior drawn from them, in which each point appears
+    floor(r) or ceil(r) times with mean r = nautilus_boost*w/max(w). With
+    nautilus_boost = 1 there are no duplicates, but there are only
+    sum(w)/max(w) samples, often far fewer than the effective sample size;
+    'auto' (the default) sets nautilus_boost so that the expected number of
+    samples is the effective sample size.
+    """
+    try:
+        from nautilus import Sampler
+    except ImportError as e:
+        raise ImportError('fit_method nautilus needs the nautilus-sampler '
+                          'package: pip install nautilus-sampler') from e
+    fittername = 'nautilus'
+
+    # Group the different variable types
+    freenames = lc.freenames
+    freepars, prior1, prior2, priortype, indep_vars = group_variables(model)
+    joint_priors = load_joint_priors(meta.kde_prior_file,
+                                     meta.mn_prior_file)
+    if meta.old_fitparams is not None:
+        freepars = load_old_fitparams(lc, meta, log, freenames, fittername)
+    ndims = len(freepars)
+    l_args = [lc, model, freenames]
+    p_args = [prior1, prior2, priortype, joint_priors]
+
+    # Initial log-likelihood
+    start_lnprob = lnprob(freepars, lc, model, prior1, prior2, priortype,
+                          freenames, joint_priors)
+    log.writelog(f'  Starting lnprob: {start_lnprob}', mute=(not meta.verbose))
+
+    # Plot starting point
+    if meta.isplots_S5 >= 1:
+        plots.plot_fit(lc, model, meta, fitter=fittername+'StartingPoint')
+        if model.GP:
+            plots.plot_GP_components(lc, model, meta,
+                                     fitter=fittername+'StartingPoint')
+
+    # nautilus puts prior_args and likelihood_args in front of the
+    # parameters, whereas ptform and ln_like take the parameters first. The
+    # prior transform runs in the main process; with ncpu > 1 the likelihood
+    # runs in a pool set up as for dynesty, which nautilus also uses to train
+    # its networks and to sample its bounds.
+    def prior_transform(u):
+        return ptform(u, *p_args)
+
+    if meta.ncpu > 1:
+        fd, pool_file = tempfile.mkstemp(suffix='.pkl')
+        with os.fdopen(fd, 'wb') as f:
+            pickle.dump({'logl_args': l_args, 'ptform_args': p_args}, f)
+        pool = Pool(meta.ncpu, initializer=_pool_init, initargs=(pool_file,))
+        _pool_state.update(logl_args=l_args, ptform_args=p_args)
+        loglike = _pool_ln_like
+    else:
+        meta.ncpu = 1
+        pool = None
+
+        def loglike(theta):
+            return ln_like(theta, *l_args)
+
+    channel_tag = _channel_tag(lc)
+    filepath = None
+    if meta.nautilus_checkpoint:
+        filepath = (meta.outputdir +
+                    f'S5_{fittername}_checkpoint{channel_tag}.h5')
+
+    log.writelog(f'  Using nautilus with nautilus_nlive = '
+                 f'{meta.nautilus_nlive}, nautilus_neff = '
+                 f'{meta.nautilus_neff}, nautilus_discard_exploration = '
+                 f'{meta.nautilus_discard_exploration}...')
+    sampler = Sampler(prior_transform, loglike, n_dim=ndims,
+                      n_live=meta.nautilus_nlive,
+                      n_networks=meta.nautilus_nnetworks, pool=pool,
+                      seed=meta.nautilus_seed, filepath=filepath,
+                      resume=False)
+    t_start = time_pkg.time()
+    success = sampler.run(
+        f_live=meta.nautilus_flive, n_eff=meta.nautilus_neff,
+        discard_exploration=meta.nautilus_discard_exploration,
+        verbose=meta.verbose)
+    t_run = time_pkg.time() - t_start
+
+    # Weighted posterior, and an equal-weight one drawn from it. With 'auto'
+    # the expected number of equal-weight samples, boost*sum(w)/max(w), is
+    # the Kish effective sample size of the weighted points.
+    points, log_w, log_l = sampler.posterior()
+    w = np.exp(log_w - np.max(log_w))
+    w /= np.sum(w)
+    boost = meta.nautilus_boost
+    if boost == 'auto':
+        boost = max(1.0, np.max(w)/np.sum(w**2))
+    samples = sampler.posterior(
+        equal_weight=True, equal_weight_boost=boost)[0]
+
+    # Clean up pool
+    if meta.ncpu > 1:
+        pool.close()
+        pool.join()
+        os.remove(pool_file)
+        _pool_state.clear()
+
+    log.writelog('', mute=(not meta.verbose))
+    log.writelog(f'nautilus summary\n'
+                 f'================\n'
+                 f'logz: {sampler.log_z:.4f} (nautilus gives no error)\n'
+                 f'n_like: {sampler.n_like}\n'
+                 f'n_eff: {sampler.n_eff:.0f} (Kish ESS of the points: '
+                 f'{1/np.sum(w**2):.0f})\n'
+                 f'sampling efficiency: {sampler.eta:.4f}\n'
+                 f'run time: {t_run:.1f} s\n'
+                 f'finished without hitting a limit: {success}',
+                 mute=(not meta.verbose))
+    n_unique = len(np.unique(samples, axis=0))
+    log.writelog(f'Number of weighted points is {len(points)}; number of '
+                 f'equal-weight posterior samples is {len(samples)} '
+                 f'(nautilus_boost = {boost:.3g}; {n_unique} unique)',
+                 mute=(not meta.verbose))
+
+    # Save the weighted posterior
+    fname = meta.outputdir+f'S5_{fittername}_weighted{channel_tag}.h5'
+    with h5py.File(fname, 'w') as f:
+        for i, name in enumerate(freenames):
+            f.create_dataset(name, data=points[:, i])
+        f.create_dataset('log_w', data=log_w)
+        f.create_dataset('log_l', data=log_l)
+        f.attrs['log_z'] = sampler.log_z
+        f.attrs['n_like'] = sampler.n_like
+        f.attrs['n_eff'] = sampler.n_eff
+        f.attrs['eta'] = sampler.eta
+        f.attrs['run_time'] = t_run
+
+    # Record median + percentiles from the weighted points
+    q = np.array([_weighted_quantiles(points[:, i], w, [0.16, 0.5, 0.84])
+                  for i in range(ndims)]).T
+    mean_params = w @ points
+    errs = np.sqrt(w @ (points - mean_params)**2)
+
+    return _finish_sampler_fit(lc, model, meta, log, fittername, freenames,
+                               samples, q, mean_params, errs,
+                               (prior1, prior2, priortype, joint_priors))
+
+
 def lmfitter(lc, model, meta, log, **kwargs):
     """Perform a fit using lmfit.
 
@@ -1197,7 +1533,8 @@ def lmfitter(lc, model, meta, log, **kwargs):
 
     model.update(fit_params)
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, time=lc.time,
+                                    params=model.parameters)
 
     # Save the fit ASAP
     save_fit(meta, lc, model, 'lmfitter', t_results, freenames)

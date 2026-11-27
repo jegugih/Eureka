@@ -134,6 +134,10 @@ class S5MetaClass(MetaClass):
 
         # General fitter, fitparams CSV file to resume from
         self.old_fitparams = getattr(self, 'old_fitparams', None)
+        # General fitter, joint priors: a pickled scipy.stats.gaussian_kde
+        # for 'KDE' priors, and an .npz with 'mu' and 'cov' for 'MN' priors
+        self.kde_prior_file = getattr(self, 'kde_prior_file', None)
+        self.mn_prior_file = getattr(self, 'mn_prior_file', None)
 
         # lsq inputs
         self.lsq_method = getattr(self, 'lsq_method', 'Powell')
@@ -180,6 +184,19 @@ class S5MetaClass(MetaClass):
             if self.run_pfrac <= 0 or self.run_pfrac >= 1:
                 raise ValueError(
                     'run_pfrac must be between 0 and 1, exclusive.')
+
+        # nautilus inputs
+        if 'nautilus' in self.fit_method:
+            self.nautilus_nlive = getattr(self, 'nautilus_nlive', 2000)
+            self.nautilus_neff = getattr(self, 'nautilus_neff', 10000)
+            self.nautilus_flive = getattr(self, 'nautilus_flive', 0.01)
+            self.nautilus_nnetworks = getattr(self, 'nautilus_nnetworks', 4)
+            self.nautilus_discard_exploration = getattr(
+                self, 'nautilus_discard_exploration', True)
+            self.nautilus_boost = getattr(self, 'nautilus_boost', 'auto')
+            self.nautilus_seed = getattr(self, 'nautilus_seed', None)
+            self.nautilus_checkpoint = getattr(self, 'nautilus_checkpoint',
+                                               False)
 
         # GP inputs
         self.kernel_inputs = getattr(self, 'kernel_inputs', ['time'])

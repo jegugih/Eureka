@@ -1130,7 +1130,7 @@ If True, more details will be printed about steps.
 fit_method
 ''''''''''
 Fitting routines to run for Stage 5 lightcurve fitting.
-For standard numpy functions, this can be one or more of the following: [lsq, emcee, dynesty].
+For standard numpy functions, this can be one or more of the following: [lsq, emcee, dynesty, nautilus].
 For theano-based differentiable functions, this can be one or more of the following: [exoplanet, nuts] where exoplanet uses a gradient based optimization method and nuts uses the No U-Turn Sampling method implemented in PyMC3.
 
 run_myfuncs
@@ -1376,6 +1376,44 @@ Float between 0 and 1 (exclusive). The fraction of samples to draw from the post
 
 Use ``run_pfrac = 0.5`` for a balanced approach. Increase to ``0.7-0.9`` if you are primarily interested in posterior parameter estimation. If your goal is Bayesian model comparison, where precise estimation of the evidence (logZ) is important, consider lower values such as ``run_pfrac = 0.1-0.3``.
 
+
+Nautilus Fitting Parameters
+'''''''''''''''''''''''''''
+The following set the parameters for running nautilus (``fit_method = [nautilus]``; requires ``pip install nautilus-sampler``), an importance nested sampler whose bounds are learned by neural networks (Lange 2023, MNRAS, 525, 3181). These options are described in more detail in: https://nautilus-sampler.readthedocs.io
+
+Unlike dynesty, every likelihood evaluation enters the posterior with an importance weight. The percentiles in ``S5_nautilus_fitparams_<channel>.csv`` are computed from the weighted points, which are saved in ``S5_nautilus_weighted_<channel>.h5`` (one dataset per free parameter plus ``log_w`` and ``log_l``, and the attributes ``log_z``, ``n_like``, ``n_eff``, ``eta`` and ``run_time``). ``S5_nautilus_samples_<channel>.h5`` holds an equal-weight posterior drawn from the weighted points (see ``nautilus_boost``), which is what the plots and Stage 6 use. nautilus does not estimate the uncertainty of logZ.
+
+nautilus_nlive
+^^^^^^^^^^^^^^
+Integer. Number of live points. Default is 2000.
+
+nautilus_neff
+^^^^^^^^^^^^^
+Float. The minimum effective sample size of the weighted posterior; sampling continues until it is reached. The Monte Carlo error of posterior summaries scales as ``1/sqrt(nautilus_neff)``. Default is 10000.
+
+nautilus_flive
+^^^^^^^^^^^^^^
+Float. The maximum fraction of the evidence in the live set before the exploration phase ends. Default is 0.01.
+
+nautilus_nnetworks
+^^^^^^^^^^^^^^^^^^
+Integer. Number of neural networks in each bound. Default is 4.
+
+nautilus_discard_exploration
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Boolean. If ``True``, discard the points drawn while exploring, which nautilus requires for an unbiased posterior and evidence. This costs more likelihood calls. Default is ``True`` (nautilus' own default is ``False``).
+
+nautilus_boost
+^^^^^^^^^^^^^^
+Float or ``'auto'``. Each weighted point appears ``floor(r)`` or ``ceil(r)`` times in the equal-weight samples, with mean ``r = nautilus_boost * w / max(w)``. With 1 there are no duplicates, but there are only ``sum(w) / max(w)`` samples, which can be far fewer than the effective sample size (727 for an effective sample size of 10000 in one MIRI eclipse fit). Larger values give more samples, with duplicates. ``'auto'`` sets it so that the expected number of samples equals the effective sample size of the weighted points. Default is ``'auto'``.
+
+nautilus_seed
+^^^^^^^^^^^^^
+Integer or None. Seed of the random number generator, for reproducible runs. Default is None.
+
+nautilus_checkpoint
+^^^^^^^^^^^^^^^^^^^
+Boolean. If ``True``, nautilus writes its full state to ``S5_nautilus_checkpoint_<channel>.h5`` as it runs. Default is ``False``.
 
 NUTS Fitting Parameters
 '''''''''''''''''''''''

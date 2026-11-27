@@ -541,10 +541,12 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
     CommonModeModel = m.CommonModeModel
     DampedOscillatorModel = m.DampedOscillatorModel
     ExpRampModel = m.ExpRampModel
+    FlareModel = m.FlareModel
     FleckTransitModel = m.FleckTransitModel
     GPModel = m.GPModel
     HarmonicaTransitModel = m.HarmonicaTransitModel
     HSTRampModel = m.HSTRampModel
+    ExponentialGaussianModel = m.ExponentialGaussianModel
     LorentzianModel = m.LorentzianModel
     PoetEclipseModel = m.PoetEclipseModel
     PoetPCModel = m.PoetPCModel
@@ -553,6 +555,7 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
     QuasiLambertianPhaseCurve = m.QuasiLambertianPhaseCurve
     SinusoidModel = m.SinusoidPhaseCurveModel
     StepModel = m.StepModel
+    BreakRampModel = m.BreakRampModel
     CompositeModel = m.CompositeModel
 
     # Load the relevant values into the LightCurve model object
@@ -796,6 +799,20 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                                       multwhite=lc_model.multwhite,
                                       nints=lc_model.nints)
         modellist.append(t_osc)
+    if 'exponential_gaussian' in meta.run_myfuncs:
+        t_eg = ExponentialGaussianModel(parameters=params,
+                                        fmt='r--', log=log, time=time,
+                                        time_units=time_units,
+                                        freenames=freenames,
+                                        longparamlist=lc_model.longparamlist,
+                                        nchannel=chanrng,
+                                        nchannel_fitted=nchannel_fitted,
+                                        fitted_channels=fitted_channels,
+                                        wl_groups=meta.wl_groups,
+                                        paramtitles=paramtitles,
+                                        multwhite=lc_model.multwhite,
+                                        nints=lc_model.nints)
+        modellist.append(t_eg)
     if 'lorentzian' in meta.run_myfuncs:
         t_lorentzian = LorentzianModel(parameters=params,
                                        fmt='r--', log=log, time=time,
@@ -837,6 +854,32 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                            multwhite=lc_model.multwhite,
                            nints=lc_model.nints)
         modellist.append(t_step)
+    if 'brkramp' in meta.run_myfuncs:
+        t_brkramp = BreakRampModel(parameters=params, fmt='r--',
+                                   log=log, time=time, time_units=time_units,
+                                   freenames=freenames,
+                                   longparamlist=lc_model.longparamlist,
+                                   nchannel=chanrng,
+                                   nchannel_fitted=nchannel_fitted,
+                                   fitted_channels=fitted_channels,
+                                   wl_groups=meta.wl_groups,
+                                   paramtitles=paramtitles,
+                                   multwhite=lc_model.multwhite,
+                                   nints=lc_model.nints)
+        modellist.append(t_brkramp)
+    if 'flare' in meta.run_myfuncs:
+        t_flare = FlareModel(parameters=params, fmt='r--',
+                             log=log, time=time, time_units=time_units,
+                             freenames=freenames,
+                             longparamlist=lc_model.longparamlist,
+                             nchannel=chanrng,
+                             nchannel_fitted=nchannel_fitted,
+                             fitted_channels=fitted_channels,
+                             wl_groups=meta.wl_groups,
+                             paramtitles=paramtitles,
+                             multwhite=lc_model.multwhite,
+                             nints=lc_model.nints)
+        modellist.append(t_flare)
     if 'expramp' in meta.run_myfuncs:
         t_expramp = ExpRampModel(parameters=params, fmt='r--',
                                  log=log, time=time, time_units=time_units,
@@ -1005,6 +1048,12 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         lc_model.fit(model, meta, log, fitter='dynesty')
         log.writelog("Completed dynesty fit.")
         log.writelog("-------------------------")
+    if 'nautilus' in meta.fit_method:
+        log.writelog("Starting nautilus fit.")
+        model.fitter = 'nautilus'
+        lc_model.fit(model, meta, log, fitter='nautilus')
+        log.writelog("Completed nautilus fit.")
+        log.writelog("-------------------------")
     if 'lmfit' in meta.fit_method:
         log.writelog("Starting lmfit fit.")
         model.fitter = 'lmfit'
@@ -1034,8 +1083,8 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         # this white-light light curve fit
         best_model = None
         for model in lc_model.results:
-            # Non-gradient based models: dynesty > emcee > lsq
-            if model.fitter == 'dynesty':
+            # Non-gradient based models: nautilus, dynesty > emcee > lsq
+            if model.fitter in ['dynesty', 'nautilus']:
                 best_model = model
             elif (model.fitter == 'emcee' and
                   (best_model is None or best_model.fitter == 'lsq')):
