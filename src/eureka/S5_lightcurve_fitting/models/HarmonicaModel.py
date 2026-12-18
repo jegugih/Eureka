@@ -80,7 +80,7 @@ class HarmonicaTransitModel(BatmanTransitModel):
                     # Returning nans or infs breaks the fits, so this was the
                     # best I could think of
                     light_curve = 1e6*np.ma.ones(time.shape)
-                    continue
+                    break
 
                 # Make the transit model
                 ht = self.transit_model(time)
@@ -93,7 +93,8 @@ class HarmonicaTransitModel(BatmanTransitModel):
                 ht.set_stellar_limb_darkening(
                     pl_params.u, limb_dark_law=pl_params.limb_dark)
                 ht.set_planet_transmission_string(pl_params.ab)
-                light_curve *= ht.get_transit_light_curve()
+                # add the planets' flux deficits (see BatmanTransitModel)
+                light_curve -= 1 - ht.get_transit_light_curve()
 
             lcfinal = np.ma.append(lcfinal, light_curve)
 

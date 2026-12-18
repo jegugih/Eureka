@@ -123,12 +123,16 @@ class BatmanTransitModel(Model):
                     # Returning nans or infs breaks the fits, so this was the
                     # best I could think of
                     light_curve = 1e6*np.ma.ones(time.shape)
-                    continue
+                    break
 
                 # Make the transit model
                 m_transit = self.transit_model(pl_params, time,
                                                transittype='primary')
-                light_curve *= m_transit.light_curve(pl_params)
+                # add the planets' flux deficits: multiplying the light
+                # curves misses delta_i*delta_j of dimming whenever two
+                # planets transit at once (their disks are assumed not to
+                # overlap each other)
+                light_curve -= 1 - m_transit.light_curve(pl_params)
 
             lcfinal = np.ma.append(lcfinal, light_curve)
 
