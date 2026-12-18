@@ -799,7 +799,10 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                                       multwhite=lc_model.multwhite,
                                       nints=lc_model.nints)
         modellist.append(t_osc)
-    if 'exponential_gaussian' in meta.run_myfuncs:
+    # match the name exactly: run_myfuncs is usually the ECF string, so a plain
+    # substring test could match part of another model's name
+    if 'exponential_gaussian' in str(meta.run_myfuncs).strip('[] ').replace(
+            "'", '').replace('"', '').replace(' ', '').split(','):
         t_eg = ExponentialGaussianModel(parameters=params,
                                         fmt='r--', log=log, time=time,
                                         time_units=time_units,
