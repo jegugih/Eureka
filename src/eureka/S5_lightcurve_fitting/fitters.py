@@ -1397,8 +1397,14 @@ def nautilusfitter(lc, model, meta, log, **kwargs):
     channel_tag = _channel_tag(lc)
     filepath = None
     if meta.nautilus_checkpoint:
-        filepath = (meta.outputdir +
-                    f'S5_{fittername}_checkpoint{channel_tag}.h5')
+        # a fixed checkpoint folder lets a later run (which gets a new run#
+        # folder) resume from the same file
+        checkpoint_dir = meta.nautilus_checkpoint_dir or meta.outputdir
+        os.makedirs(checkpoint_dir, exist_ok=True)
+        filepath = os.path.join(
+            checkpoint_dir, f'S5_{fittername}_checkpoint{channel_tag}.h5')
+        if meta.nautilus_resume and os.path.exists(filepath):
+            log.writelog(f'  Resuming nautilus from {filepath}')
 
     log.writelog(f'  Using nautilus with nautilus_nlive = '
                  f'{meta.nautilus_nlive}, nautilus_neff = '
@@ -1408,7 +1414,8 @@ def nautilusfitter(lc, model, meta, log, **kwargs):
                       n_live=meta.nautilus_nlive,
                       n_networks=meta.nautilus_nnetworks, pool=pool,
                       seed=meta.nautilus_seed, filepath=filepath,
-                      resume=False)
+                      resume=bool(meta.nautilus_checkpoint and
+                                  meta.nautilus_resume))
     t_start = time_pkg.time()
     success = sampler.run(
         f_live=meta.nautilus_flive, n_eff=meta.nautilus_neff,

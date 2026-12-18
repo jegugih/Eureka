@@ -197,6 +197,9 @@ class S5MetaClass(MetaClass):
             self.nautilus_seed = getattr(self, 'nautilus_seed', None)
             self.nautilus_checkpoint = getattr(self, 'nautilus_checkpoint',
                                                False)
+            self.nautilus_checkpoint_dir = getattr(
+                self, 'nautilus_checkpoint_dir', None)
+            self.nautilus_resume = getattr(self, 'nautilus_resume', False)
 
         # GP inputs
         self.kernel_inputs = getattr(self, 'kernel_inputs', ['time'])

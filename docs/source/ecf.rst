@@ -1415,6 +1415,14 @@ nautilus_checkpoint
 ^^^^^^^^^^^^^^^^^^^
 Boolean. If ``True``, nautilus writes its full state to ``S5_nautilus_checkpoint_<channel>.h5`` as it runs. Default is ``False``.
 
+nautilus_checkpoint_dir
+^^^^^^^^^^^^^^^^^^^^^^^
+String or None. Folder for the checkpoint files. Each run writes to a new ``run#`` folder, so give a fixed folder here to resume a fit in a later run. Default is None (the run's output folder).
+
+nautilus_resume
+^^^^^^^^^^^^^^^
+Boolean. If ``True`` and ``nautilus_checkpoint`` is ``True``, nautilus continues from the checkpoint file if it exists (and starts afresh if it does not). The fit must have the same parameters, priors and data. ``nautilus_neff`` may differ. Default is ``False``.
+
 NUTS Fitting Parameters
 '''''''''''''''''''''''
 The following set the parameters for running PyMC3's NUTS sampler. These options are described in more detail in: https://docs.pymc.io/en/v3/api/inference.html#pymc3.sampling.sample
