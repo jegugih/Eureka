@@ -15,6 +15,41 @@ from ..lib.readEPF import Parameters
 from ..version import version
 
 
+# the models that fit_channel knows how to build
+KNOWN_MYFUNCS = ['batman_ecl', 'batman_tr', 'brkramp', 'catwoman_tr',
+                 'common_mode', 'damped_osc', 'exponential_gaussian',
+                 'expramp', 'flare', 'fleck_tr', 'GP', 'harmonica_tr',
+                 'hstramp', 'lorentzian', 'poet_ecl', 'poet_pc', 'poet_tr',
+                 'polynomial', 'quasilambert_pc', 'sinusoid_pc', 'starry',
+                 'step', 'xpos', 'xwidth', 'ypos', 'ywidth']
+
+
+def check_run_myfuncs(meta):
+    """Raise an error if run_myfuncs names a model that Stage 5 does not have.
+
+    An unknown name would otherwise be skipped silently, and the fit would
+    run without that model.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+
+    Raises
+    ------
+    ValueError
+        If any entry of meta.run_myfuncs is not in KNOWN_MYFUNCS.
+    """
+    funcs = meta.run_myfuncs
+    if isinstance(funcs, str):
+        funcs = funcs.strip('[] ').replace("'", '').replace('"', '').split(',')
+    funcs = [str(func).strip() for func in funcs if str(func).strip()]
+    unknown = [func for func in funcs if func not in KNOWN_MYFUNCS]
+    if unknown:
+        raise ValueError(f'Unknown model(s) in run_myfuncs: {unknown}. '
+                         f'Known models are {KNOWN_MYFUNCS}.')
+
+
 def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
     '''Fits 1D spectra with various models and fitters.
 
@@ -64,6 +99,7 @@ def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
 
     meta = S5MetaClass(**me.mergeevents(meta, s4_meta).__dict__)
     meta.set_defaults()
+    check_run_myfuncs(meta)
     meta = me.filter_allapers_inputdir(meta)
 
     if meta.testing_S5:
